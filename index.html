@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bug Squasher - 타이핑 슈팅 게임</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1e1e1e; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// ====== 기본 설정 ======
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+let W, H;
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize);
+resize();
+
+const MONO = 'Consolas, "Courier New", monospace';
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+
+// ====== 단어 데이터 ======
+const WORDS = {
+  1: ['if', 'for', 'let', 'var', 'int', 'def', 'new', 'try', 'map', 'len', 'git', 'npm', 'css', 'api', 'bug'],
+  2: ['const', 'class', 'while', 'print', 'async', 'await', 'break', 'yield', 'true', 'null', 'false', 'void', 'return', 'import', 'export', 'string', 'merge', 'push', 'pull', 'commit'],
+  3: ['function', 'console', 'promise', 'lambda', 'typeof', 'default', 'extends', 'private', 'boolean', 'interface', 'callback', 'refactor', 'debugger', 'iterator'],
+  4: ['useEffect', 'undefined', 'prototype', 'setTimeout', 'instanceof', 'constructor', 'JSON.parse', 'useState', 'Array.from', 'Object.keys', 'try catch', 'stopPropagation']
+};
+const HEAL = ['coffee', 'hotfix', 'git revert', 'rollback'];
+const BOSS = ['addEventListener', 'document.querySelector', 'NullPointerException', 'Segmentation fault', 'npm install --force', 'works on my machine'];
+
+const CODE = [
+  'function squash(bug) {', '  if (!bug) return;', '  const fixed = await debug(bug);',
+  "  console.log('works on my machine');", '}', '', '// TODO: 나중에 고치기', 'while (bugs.length) {',
+  '  coffee++;', '  bugs.pop();', '}', '', 'try { deploy(); }', 'catch (e) { blame(intern); }',
+  '', 'export default life;', 'let sleep = null;', "import { stress } from 'deadline';", '',
+  '/* 이 코드는 왜 돌아가는지 모름 */', 'if (friday) { dontDeploy(); }', ''
+];
+
+// ====== 사운드 ======
+let actx = null;
+function beep(freq, dur = 0.06, type = 'square', vol = 0.04) {
+  try {
+    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + dur);
+  } catch (e) {}
+}
+
+// ====== 게임 상태 ======
+let state = 'title';
+let enemies, bullets, particles, floaters;
+let score, lives, level, combo, maxCombo, killed, target, hitKeys, totalKeys, spawnTimer;
+let shake = 0, flash = 0, flashColor = '#f44', t = 0, scroll = 0, imeWarn = 0, turretAngle = -Math.PI / 2, recoil = 0;
+let best = 0;
+try { best = +localStorage.getItem('bugsquash_best') || 0; } catch (e) {}
+
+function start() {
+  enemies = []; bullets = []; particles = []; floaters = [];
+  score = 0; lives = 3; level = 1; combo = 0; maxCombo = 0; killed = 0;
+  target = null; hitKeys = 0; totalKeys = 0; spawnTimer = 0.5;
+  state = 'play';
+  beep(520, 0.1, 'triangle', 0.06);
+  setTimeout(() => beep(780, 0.15, 'triangle', 0.06), 100);
+}
+
+const TX = () => W / 2;
+const TY = () => H - 56;
+const dangerY = () => H - 90;
+
+function firstLetterTaken(ch) {
+  return enemies.some(e => e.word[0].toLowerCase() === ch);
+}
+
+function pickWord() {
+  const maxTier = Math.min(4, 1 + Math.floor((level - 1) / 2));
+  for (let i = 0; i < 15; i++) {
+    const tier = Math.max(1, maxTier - Math.floor(Math.random() * Math.random() * maxTier));
+    const w = pick(WORDS[tier]);
+    if (!firstLetterTaken(w[0].toLowerCase())) return w;
+  }
+  return null;
+}
+
+function spawn(type = 'bug') {
+  let word;
+  if (type === 'boss') word = pick(BOSS);
+  else if (type === 'heal') word = pick(HEAL);
+  else word = pickWord();
+  if (!word) return;
+  if (type === 'heal' && firstLetterTaken(word[0].toLowerCase())) return;
+  ctx.font = `bold 18px ${MONO}`;
+  const tw = ctx.measureText(word).width;
+  const margin = Math.max(70, tw / 2 + 24);
+  const base = (type === 'boss' ? 14 + level : 22 + level * 5) * rand(0.8, 1.25);
+  enemies.push({
+    word, type, typed: 0,
+    x: rand(margin, Math.max(margin + 1, W - margin)), y: -30,
+    speed: type === 'heal' ? base * 1.3 : base,
+    wob: rand(0, 6.28), hit: 0, dx: 0
+  });
+}
+
+function burst(x, y, n, colors, chars) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, Math.PI * 2), s = rand(60, 320);
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60, life: rand(0.5, 1.1), max: 1.1,
+      ch: chars ? pick(chars) : null, color: pick(colors), size: rand(2, 5) });
+  }
+}
+
+function floater(text, x, y, color = '#fff', size = 20) {
+  floaters.push({ text, x, y, color, size, life: 1.2 });
+}
+
+function kill(e) {
+  enemies.splice(enemies.indexOf(e), 1);
+  combo++; killed++;
+  maxCombo = Math.max(maxCombo, combo);
+  const mult = 1 + Math.floor(combo / 5);
+  let gain = e.word.length * 10 * mult;
+  const ex = e.dx || e.x;
+  if (e.type === 'boss') {
+    gain += 500;
+    burst(ex, e.y, 80, ['#c586c0', '#ffcc00', '#4ec9b0', '#f44747'], ['{', '}', ';', '<', '>', '/', '*']);
+    for (const o of enemies) burst(o.dx || o.x, o.y, 15, ['#6a9955', '#9cdcfe'], ['{', '}', ';']);
+    gain += enemies.length * 30;
+    enemies = []; target = null;
+    floater('✔ BUILD SUCCESS', W / 2, H / 2, '#4ec9b0', 40);
+    shake = 16; flash = 0.5; flashColor = '#4ec9b0';
+    [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, 0.15, 'triangle', 0.07), i * 90));
+  } else if (e.type === 'heal') {
+    lives = Math.min(5, lives + 1);
+    burst(ex, e.y, 30, ['#4ec9b0', '#ffffff'], ['+', '♥']);
+    floater('+1 ♥', ex, e.y - 20, '#4ec9b0', 24);
+    beep(880, 0.12, 'sine', 0.07);
+  } else {
+    burst(ex, e.y, 22, ['#6a9955', '#9cdcfe', '#dcdcaa', '#ce9178'], ['{', '}', ';', '(', ')']);
+    beep(300 + Math.min(combo, 30) * 20, 0.08, 'triangle', 0.06);
+  }
+  score += gain;
+  floater('+' + gain + (mult > 1 ? ` x${mult}` : ''), ex, e.y - 40, '#dcdcaa', 18);
+  if (combo > 0 && combo % 10 === 0) floater(`${combo} COMBO!`, W / 2, H * 0.35, '#ffcc00', 34);
+  if (killed % 10 === 0) {
+    level++;
+    floater(`LEVEL ${level}`, W / 2, H * 0.45, '#569cd6', 44);
+    if (level % 5 === 0) setTimeout(() => { if (state === 'play') { spawn('boss'); floater('⚠ BOSS BUG 등장!', W / 2, H * 0.25, '#f44747', 30); } }, 800);
+  }
+}
+
+function miss() {
+  combo = 0; shake = Math.max(shake, 5);
+  floater('SyntaxError', TX(), TY() - 40, '#f44747', 16);
+  beep(120, 0.08, 'sawtooth', 0.05);
+}
+
+function fire(e) {
+  const tx = e.dx || e.x, ty = e.y;
+  bullets.push({ x0: TX(), y0: TY(), x1: tx, y1: ty, t: 0 });
+  turretAngle = Math.atan2(ty - TY(), tx - TX());
+  recoil = 1;
+  beep(900 + e.typed * 30, 0.03, 'square', 0.025);
+}
+
+// ====== 입력 ======
+addEventListener('keydown', e => {
+  if (e.key === ' ' || e.key === "'" || e.key === '/') e.preventDefault();
+  if (state === 'title' || state === 'over') {
+    if (e.key === 'Enter') start();
+    return;
+  }
+  if (e.key === 'Escape') { state = state === 'pause' ? 'play' : 'pause'; return; }
+  if (state !== 'play') return;
+  if (e.key === 'Process' || e.isComposing || /[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(e.key)) { imeWarn = 2.5; return; }
+  if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
+  e.preventDefault();
+  const k = e.key.toLowerCase();
+  totalKeys++;
+  if (target && !enemies.includes(target)) target = null;
+  if (!target) {
+    const cand = enemies.filter(en => en.word[0].toLowerCase() === k).sort((a, b) => b.y - a.y)[0];
+    if (!cand) { miss(); return; }
+    target = cand;
+  }
+  if (target.word[target.typed].toLowerCase() === k) {
+    target.typed++; hitKeys++; target.hit = 1;
+    fire(target);
+    if (target.typed >= target.word.length) { kill(target); target = null; }
+  } else miss();
+});
+
+// ====== 업데이트 ======
+function update(dt) {
+  t += dt;
+  scroll += dt * 12;
+  shake = Math.max(0, shake - dt * 40);
+  flash = Math.max(0, flash - dt);
+  imeWarn = Math.max(0, imeWarn - dt);
+  recoil = Math.max(0, recoil - dt * 8);
+  if (state !== 'play') return;
+
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnTimer = Math.max(0.45, 2.0 - level * 0.13) * rand(0.7, 1.3);
+    if (enemies.length < 4 + level) spawn(Math.random() < 0.05 && lives < 5 ? 'heal' : 'bug');
+  }
+
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    const e = enemies[i];
+    e.y += e.speed * dt * (e.hit > 0 ? 0.3 : 1);
+    e.wob += dt * 3;
+    e.hit = Math.max(0, e.hit - dt * 4);
+    if (e.y >= dangerY()) {
+      enemies.splice(i, 1);
+      if (target === e) target = null;
+      if (e.type === 'heal') continue;
+      const dmg = e.type === 'boss' ? 2 : 1;
+      lives -= dmg; combo = 0;
+      shake = 18; flash = 0.4; flashColor = '#f44747';
+      burst(e.dx || e.x, e.y, 30, ['#f44747', '#ff8800'], ['!', '?', '#']);
+      floater('Uncaught Error!', e.dx || e.x, e.y - 30, '#f44747', 22);
+      beep(90, 0.3, 'sawtooth', 0.08);
+      if (lives <= 0) {
+        lives = 0; state = 'over';
+        if (score > best) { best = score; try { localStorage.setItem('bugsquash_best', best); } catch (err) {} }
+        beep(200, 0.2, 'sawtooth', 0.07);
+        setTimeout(() => beep(140, 0.4, 'sawtooth', 0.07), 200);
+      }
+    }
+  }
+
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.t += dt / 0.09;
+    if (b.t >= 1) {
+      burst(b.x1, b.y1, 4, ['#ffcc00', '#fff']);
+      bullets.splice(i, 1);
+    }
+  }
+}
+
+function updateFx(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 400 * dt; p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+  for (let i = floaters.length - 1; i >= 0; i--) {
+    const f = floaters[i];
+    f.y -= 40 * dt; f.life -= dt;
+    if (f.life <= 0) floaters.splice(i, 1);
+  }
+}
+
+// ====== 그리기 ======
+function rrect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawBackground() {
+  ctx.fillStyle = '#1e1e1e';
+  ctx.fillRect(0, 0, W, H);
+  // 탭 바
+  ctx.fillStyle = '#252526'; ctx.fillRect(0, 0, W, 32);
+  ctx.fillStyle = '#1e1e1e'; ctx.fillRect(0, 0, 190, 32);
+  ctx.fillStyle = '#007acc'; ctx.fillRect(0, 0, 190, 2);
+  ctx.font = `13px ${MONO}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f1e05a'; ctx.fillText('JS', 14, 17);
+  ctx.fillStyle = '#ccc'; ctx.fillText('bug-squasher.js', 38, 17);
+  // 코드 배경
+  const lh = 22, start = 40;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 32, W, H - 32); ctx.clip();
+  const off = scroll % lh;
+  const first = Math.floor(scroll / lh);
+  for (let i = 0; i < Math.ceil(H / lh) + 1; i++) {
+    const y = start + i * lh - off;
+    const n = first + i;
+    ctx.globalAlpha = 0.35; ctx.fillStyle = '#858585'; ctx.textAlign = 'right';
+    ctx.fillText(String(n + 1), 42, y);
+    ctx.globalAlpha = 0.12; ctx.fillStyle = '#9cdcfe'; ctx.textAlign = 'left';
+    ctx.fillText(CODE[n % CODE.length], 60, y);
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+function drawEnemy(e) {
+  const x = e.x + Math.sin(e.wob) * 8 + (e.hit > 0 ? rand(-2, 2) : 0);
+  const y = e.y;
+  e.dx = x;
+  const isT = e === target;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = (e.type === 'boss' ? 48 : 28) + 'px serif';
+  ctx.fillText(e.type === 'boss' ? '👾' : e.type === 'heal' ? '☕' : '🐛', x, y);
+
+  ctx.font = `bold 18px ${MONO}`;
+  const w = ctx.measureText(e.word).width;
+  const by = y + (e.type === 'boss' ? 30 : 20);
+  rrect(x - w / 2 - 9, by, w + 18, 28, 6);
+  ctx.fillStyle = isT ? 'rgba(255,204,0,0.15)' : 'rgba(37,37,38,0.92)';
+  ctx.fill();
+  ctx.lineWidth = isT ? 2 : 1;
+  ctx.strokeStyle = isT ? '#ffcc00' : e.type === 'heal' ? '#4ec9b0' : e.type === 'boss' ? '#c586c0' : '#454545';
+  ctx.stroke();
+
+  const done = e.word.slice(0, e.typed), rest = e.word.slice(e.typed);
+  const tx = x - w / 2;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#6a9955'; ctx.fillText(done, tx, by + 15);
+  ctx.fillStyle = e.type === 'heal' ? '#4ec9b0' : e.type === 'boss' ? '#c586c0' : '#9cdcfe';
+  ctx.fillText(rest, tx + ctx.measureText(done).width, by + 15);
+
+  // 위험도 표시
+  const danger = Math.max(0, (y - dangerY() * 0.6) / (dangerY() * 0.4));
+  if (danger > 0) {
+    ctx.globalAlpha = danger * (0.5 + 0.5 * Math.sin(t * 15));
+    ctx.strokeStyle = '#f44747'; ctx.lineWidth = 2;
+    rrect(x - w / 2 - 12, by - 3, w + 24, 34, 8); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawTurret() {
+  const x = TX(), y = TY();
+  if (target && enemies.includes(target)) turretAngle = Math.atan2(target.y - y, (target.dx || target.x) - x);
+  // 위험선
+  ctx.setLineDash([8, 8]); ctx.strokeStyle = 'rgba(244,71,71,0.4)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, dangerY() + 10); ctx.lineTo(W, dangerY() + 10); ctx.stroke();
+  ctx.setLineDash([]);
+  // 조준선
+  if (target && enemies.includes(target)) {
+    ctx.strokeStyle = 'rgba(255,204,0,0.15)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(target.dx || target.x, target.y); ctx.stroke();
+  }
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(turretAngle + Math.PI / 2);
+  ctx.translate(0, recoil * 6);
+  ctx.fillStyle = '#007acc';
+  ctx.beginPath(); ctx.moveTo(0, -26); ctx.lineTo(14, 10); ctx.lineTo(0, 4); ctx.lineTo(-14, 10); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = `bold 12px ${MONO}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('>_', 0, -2);
+  ctx.restore();
+}
+
+function drawStatusBar() {
+  const h = 24, y = H - h;
+  ctx.fillStyle = state === 'over' ? '#c72e0f' : '#007acc';
+  ctx.fillRect(0, y, W, h);
+  ctx.font = `13px ${MONO}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillStyle = '#fff';
+  const acc = totalKeys ? Math.round(hitKeys / totalKeys * 100) : 100;
+  const hearts = '♥'.repeat(Math.max(0, lives)) + '♡'.repeat(Math.max(0, 5 - lives));
+  ctx.fillText(`⎇ main   ${hearts}   Lv ${level}   Score ${score}   Combo ${combo}`, 10, y + h / 2);
+  ctx.textAlign = 'right';
+  ctx.fillText(`정확도 ${acc}%   버그 ${killed}마리   Best ${Math.max(best, score)}   UTF-8   JavaScript`, W - 10, y + h / 2);
+}
+
+function drawFx() {
+  for (const b of bullets) {
+    const p = Math.min(1, b.t);
+    const x = b.x0 + (b.x1 - b.x0) * p, y = b.y0 + (b.y1 - b.y0) * p;
+    const px = b.x0 + (b.x1 - b.x0) * Math.max(0, p - 0.3), py = b.y0 + (b.y1 - b.y0) * Math.max(0, p - 0.3);
+    ctx.strokeStyle = '#ffcc00'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(x, y); ctx.stroke();
+  }
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = p.color;
+    if (p.ch) { ctx.font = `bold 16px ${MONO}`; ctx.textAlign = 'center'; ctx.fillText(p.ch, p.x, p.y); }
+    else ctx.fillRect(p.x, p.y, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+  for (const f of floaters) {
+    ctx.globalAlpha = Math.min(1, f.life * 1.5);
+    ctx.font = `bold ${f.size}px ${MONO}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#000'; ctx.fillText(f.text, f.x + 2, f.y + 2);
+    ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function panel(lines, title, titleColor) {
+  const pw = Math.min(560, W - 40), ph = 110 + lines.length * 30;
+  const px = (W - pw) / 2, py = (H - ph) / 2 - 20;
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
+  rrect(px, py, pw, ph, 10); ctx.fillStyle = '#252526'; ctx.fill();
+  ctx.strokeStyle = '#007acc'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `bold 34px ${MONO}`; ctx.fillStyle = titleColor; ctx.fillText(title, W / 2, py + 50);
+  ctx.font = `16px ${MONO}`;
+  lines.forEach((l, i) => {
+    ctx.fillStyle = l.c || '#d4d4d4';
+    if (l.blink && Math.sin(t * 5) < 0) return;
+    ctx.fillText(l.t, W / 2, py + 100 + i * 30);
+  });
+}
+
+function draw() {
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-shake, shake) * 0.5, rand(-shake, shake) * 0.5);
+  drawBackground();
+  if (state !== 'title') {
+    for (const e of enemies) drawEnemy(e);
+    drawTurret();
+    drawFx();
+  } else {
+    // 타이틀 화면 장식 버그
+    ctx.font = '28px serif'; ctx.textAlign = 'center';
+    for (let i = 0; i < 8; i++) {
+      const x = (i + 0.5) * W / 8 + Math.sin(t * 2 + i) * 20;
+      const y = ((t * 40 + i * 97) % (H + 60)) - 30;
+      ctx.globalAlpha = 0.4; ctx.fillText('🐛', x, y);
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+
+  if (flash > 0) { ctx.globalAlpha = flash * 0.4; ctx.fillStyle = flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
+
+  drawStatusBar();
+
+  if (imeWarn > 0) {
+    ctx.globalAlpha = Math.min(1, imeWarn);
+    rrect(W / 2 - 190, 50, 380, 44, 8); ctx.fillStyle = '#f44747'; ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = `bold 16px ${MONO}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('⌨ 한/영 키를 눌러 영문으로 바꿔주세요!', W / 2, 72);
+    ctx.globalAlpha = 1;
+  }
+
+  if (state === 'title') {
+    panel([
+      { t: '떨어지는 버그의 단어를 타이핑해서 잡으세요!' },
+      { t: '🐛 일반 버그   ☕ 체력 회복   👾 보스 (5레벨마다)', c: '#9cdcfe' },
+      { t: '버그가 빨간 선에 닿으면 ♥ 감소 · 연속 성공 시 콤보 배율', c: '#9cdcfe' },
+      { t: 'ESC 일시정지 · 한글 입력이면 한/영 키로 전환', c: '#858585' },
+      { t: `최고 점수: ${best}`, c: '#dcdcaa' },
+      { t: '▶ Enter 키를 눌러 시작', c: '#4ec9b0', blink: true }
+    ], '🐛 BUG SQUASHER', '#569cd6');
+  } else if (state === 'pause') {
+    panel([{ t: '디버거에서 일시정지됨' }, { t: 'ESC로 계속하기', c: '#4ec9b0', blink: true }], '⏸ PAUSED', '#dcdcaa');
+  } else if (state === 'over') {
+    const acc = totalKeys ? Math.round(hitKeys / totalKeys * 100) : 100;
+    const newBest = score >= best && score > 0;
+    panel([
+      { t: `점수: ${score}${newBest ? '  🏆 신기록!' : ''}`, c: '#dcdcaa' },
+      { t: `레벨 ${level} · 잡은 버그 ${killed}마리 · 최대 콤보 ${maxCombo}` },
+      { t: `타이핑 정확도 ${acc}%` },
+      { t: `최고 점수: ${best}`, c: '#858585' },
+      { t: '▶ Enter 키로 재시작', c: '#4ec9b0', blink: true }
+    ], '💥 BUILD FAILED', '#f44747');
+  }
+}
+
+// ====== 메인 루프 ======
+enemies = []; bullets = []; particles = []; floaters = [];
+score = 0; lives = 3; level = 1; combo = 0; killed = 0; hitKeys = 0; totalKeys = 0;
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (state !== 'pause') { update(dt); updateFx(dt); }
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
