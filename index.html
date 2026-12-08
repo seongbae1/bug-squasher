@@ -370,9 +370,19 @@ function drawStatusBar() {
   ctx.font = `13px ${MONO}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.fillStyle = '#fff';
   const acc = totalKeys ? Math.round(hitKeys / totalKeys * 100) : 100;
   const hearts = '♥'.repeat(Math.max(0, lives)) + '♡'.repeat(Math.max(0, 5 - lives));
-  ctx.fillText(`⎇ main   ${hearts}   Lv ${level}   Score ${score}   Combo ${combo}`, 10, y + h / 2);
-  ctx.textAlign = 'right';
-  ctx.fillText(`정확도 ${acc}%   버그 ${killed}마리   Best ${Math.max(best, score)}   UTF-8   JavaScript`, W - 10, y + h / 2);
+  const left = W < 520 ? `${hearts} Lv${level} ${score}점 x${combo}` : `⎇ main   ${hearts}   Lv ${level}   Score ${score}   Combo ${combo}`;
+  ctx.fillText(left, 10, y + h / 2);
+  // 오른쪽 정보는 남는 공간에 맞는 만큼만 표시 (겹침 방지)
+  const room = W - 30 - ctx.measureText(left).width;
+  const bestNow = Math.max(best, score);
+  const options = [
+    `정확도 ${acc}%   버그 ${killed}마리   Best ${bestNow}   UTF-8   JavaScript`,
+    `정확도 ${acc}%   버그 ${killed}마리   Best ${bestNow}`,
+    `${acc}%   Best ${bestNow}`,
+    `Best ${bestNow}`
+  ];
+  const right = options.find(s => ctx.measureText(s).width <= room);
+  if (right) { ctx.textAlign = 'right'; ctx.fillText(right, W - 10, y + h / 2); }
 }
 
 function drawFx() {
